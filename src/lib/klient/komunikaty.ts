@@ -36,6 +36,7 @@ export function opiszBlad(blad: unknown): OpisBleduUi {
     case 409:
       if (blad.kod === "reservation_already_paid") return { tytul: "Ta rezerwacja jest już opłacona", tresc: blad.message, akcja: null };
       if (blad.kod === "points_locked") return { tytul: "Punkty dla tej płatności są już ustalone", tresc: blad.message, akcja: null };
+      if (blad.kod === "partner_sale") return { tytul: "Ten bilet sprzedaje partner", tresc: blad.message, akcja: null };
       return { tytul: "Ten fotel został właśnie zajęty", tresc: "Wróć do mapy i wybierz inne miejsce.", akcja: "mapa" };
     case 410:
       return { tytul: "Rezerwacja wygasła, fotel wrócił do puli", tresc: blad.message, akcja: "mapa" };

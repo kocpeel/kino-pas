@@ -1,4 +1,4 @@
-# Kontrakt API (etapy I–IV)
+# Kontrakt API (etapy I–V)
 
 Wszystkie odpowiedzi to JSON (`application/json; charset=utf-8`). Czasy w `expiresAt` to epoch ms (UTC) z zegara serwera.
 Kwoty (`price`, `amount`) to grosze, waluta PLN: 3200 to 32 zł. Konwencja: 2xx sukces, 4xx odmowa z komunikatem, 5xx błąd serwera.
@@ -284,3 +284,34 @@ z `If-None-Match`. Klient może wysyłać `ping` (podtrzymanie), serwer odpowiad
 ## Priorytety pod obciążeniem
 
 płatność (checkout i webhook) > rezerwacja > szczegóły > lista. Odczyty i zapisy mają osobne pule (bulkhead); 25% puli zapisów jest zarezerwowane dla płatności.
+
+## Etap V: API dla partnerów i serwer MCP
+
+Pełna dokumentacja dla partnerów (przykłady, zdarzenia, sprawdzanie podpisu, podłączenie MCP) jest na stronie **`/docs`**.
+Skrót: wszystkie endpointy wymagają `Authorization: Bearer <klucz>` (brak albo zły klucz: 401 z `WWW-Authenticate: Bearer`),
+każdy klucz ma limit **60 żądań na minutę** (API i MCP razem, okno przesuwne; nagłówki `X-RateLimit-Limit`,
+`X-RateLimit-Remaining`, po przekroczeniu 429 z `Retry-After`), a odmowy mają kształt z kontraktu etapu V:
+
+```json
+{ "error": { "code": "seat_taken", "message": "Ten fotel został właśnie zajęty." } }
+```
+
+(Publiczne API sklepu zostaje przy `{ error, message }` z etapu I, z którego korzysta UI. Kody `code` są te same.)
+
+| Metoda | Ścieżka | Sukces | Odmowy |
+|---|---|---|---|
+| GET | `/api/partner/v1/events` | 200: to samo co `GET /api/events`, 304 | 401, 429 |
+| GET | `/api/partner/v1/events/:id` | 200: to samo co `GET /api/events/:id`, 304 | 401, 404, 429 |
+| POST | `/api/partner/v1/reservations` | 201 `{ reservationId, expiresAt }`; `Idempotency-Key` jak w Stripe | 400, 401, 404, 409, 413, 422, 429 |
+| POST | `/api/partner/v1/reservations/:id/confirm` | 200 `{ code }` (sprzedaż bez płatności, powtórka = ten sam kod) | 400, 401, 402 (rezerwacja z MCP), 404, 409, 410 (wygasła), 429 |
+| GET | `/api/partner/v1/reservations/:id` | 200 `{ status, expiresAt, code? }`, status jak w etapie II | 400, 401, 404 (także cudza), 429 |
+| GET | `/api/partner/v1/reservations?limit=&cursor=` (poza zadaniem) | 200 `{ data, nextCursor }`: rezerwacje tego klucza od najnowszej | 400, 401, 429 |
+| POST | `/api/partner/v1/webhooks` | 201 `{ webhookId, secret }`, 200 ten sam adres | 400, 401, 409 (limit 5 adresów), 429 |
+| DELETE | `/api/partner/v1/webhooks/:id` | 200 `{ webhookId, status: "disabled" }` | 401, 404, 429 |
+| POST | `/api/mcp` | serwer MCP (Streamable HTTP, bez sesji): `search_events`, `get_seats`, `reserve_seat` (→ `reservationId`, `expiresAt`, `paymentUrl`), `get_reservation` | 401, 429 |
+
+Zdarzenie do partnera: `POST` na zarejestrowany adres z ciałem `{ id, type, createdAt, data }`, gdzie `type` to
+`ticket.purchased` albo `reservation.expired`, a `data` to `{ reservationId, eventId, seatId, status, expiresAt, amount, channel, code? }`.
+Nagłówki `X-Timestamp` (sekundy) i `X-Signature` = HMAC-SHA256(sekret, `${X-Timestamp}.${ciało}`) szesnastkowo. Partner odpowiada
+2xx w ciągu 5 s; inaczej ponawiamy po 1, 2, 4… 60 min, najwyżej 8 razy. Każda odpowiedź API i MCP ma `Server-Timing`
+(etapy: `auth`, `limit`, `kolejka`, `db`, `mcp`, `total`; zob. [wydajnosc.md](wydajnosc.md)).

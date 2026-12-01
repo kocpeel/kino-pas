@@ -16,7 +16,20 @@ export interface ParametryRezerwacji {
   teraz: number;
   /** 0 wyłącza limit aktywnych rezerwacji na e-mail. */
   limitNaEmail: number;
+  /** Etap V: rezerwacja partnera (API albo asystent AI przez MCP). Brak = rezerwacja sklepu. */
+  partner?: PartnerRezerwacji | undefined;
 }
+
+export interface PartnerRezerwacji {
+  partnerId: string;
+  channel: "api" | "mcp";
+  /** Idempotency-Key w przestrzeni partnera (`partner/<id>/<klucz>`) i skrót danych pierwszego żądania. */
+  idemKey: string | null;
+  requestHash: string | null;
+}
+
+/** Job, który w chwili `expiresAt` sprawdza, czy rezerwacja partnera wygasła bez sprzedaży (zdarzenie reservation.expired). */
+export const TASK_WYGASNIECIE_PARTNERA = "partner-wygasniecie";
 
 // ?6 = teraz. Fotel jest do wzięcia, gdy jest wolny albo jego rezerwacja wygasła (leniwe wygasanie).
 // Podzapytanie z limitem na e-mail jest częścią tego samego zdania, więc jest atomowe razem z resztą.
@@ -39,16 +52,27 @@ UPDATE seats
                     WHERE email = ?4 AND status = 'reserved' AND expiresAt > ?6) < ?9)`;
 
 // Wpis do historii powstaje tylko, gdy UPDATE wyżej ustawił to reservationId. Stąd też kwota:
-// cena wydarzenia z tej chwili, zapisana raz i niezmienna.
+// cena wydarzenia z tej chwili, zapisana raz i niezmienna. Etap V: partner, kanał i klucz idempotencji partnera
+// (NULL dla rezerwacji sklepu).
 const SQL_WPIS_REZERWACJI = `
-INSERT INTO reservations (id, eventId, seatId, amount, expiresAt, createdAt)
-SELECT s.reservationId, s.eventId, s.seatId, e.price, s.expiresAt, ?2
+INSERT INTO reservations (id, eventId, seatId, amount, expiresAt, createdAt, partnerId, channel, idemKey, requestHash)
+SELECT s.reservationId, s.eventId, s.seatId, e.price, s.expiresAt, ?2, ?3, ?4, ?5, ?6
   FROM seats s JOIN events e ON e.id = s.eventId
  WHERE s.reservationId = ?1
 RETURNING amount`;
 
+// Etap V, karta B: w tej samej transakcji co rezerwacja partnera powstaje job na chwilę jej wygaśnięcia. Budzik
+// outboxu wykona go w tej sekundzie i, jeśli nikt jej nie kupił, roześle partnerowi reservation.expired.
+// Wygasanie jest leniwe (nikt nie zapisuje „wygasła”), więc bez tego joba karta B nie miałaby skąd się dowiedzieć.
+const SQL_JOB_WYGASNIECIA = `
+INSERT OR IGNORE INTO outbox (id, task, input, visibleAt, createdAt)
+SELECT ?2 || ':' || r.id, ?2, json_object('reservationId', r.id), r.expiresAt, ?3
+  FROM reservations r
+ WHERE r.id = ?1 AND r.partnerId IS NOT NULL`;
+
 /** Zwraca kwotę zapisanej rezerwacji albo null, gdy fotel nie był do wzięcia. */
 export async function zarezerwujMiejsce(db: D1Database, p: ParametryRezerwacji): Promise<number | null> {
+  const partner = p.partner;
   const [fotel, wpis] = await db.batch([
     db
       .prepare(SQL_REZERWACJA)
@@ -63,7 +87,17 @@ export async function zarezerwujMiejsce(db: D1Database, p: ParametryRezerwacji):
         p.seatId,
         p.limitNaEmail,
       ),
-    db.prepare(SQL_WPIS_REZERWACJI).bind(p.reservationId, p.teraz),
+    db
+      .prepare(SQL_WPIS_REZERWACJI)
+      .bind(
+        p.reservationId,
+        p.teraz,
+        partner?.partnerId ?? null,
+        partner?.channel ?? null,
+        partner?.idemKey ?? null,
+        partner?.requestHash ?? null,
+      ),
+    ...(partner ? [db.prepare(SQL_JOB_WYGASNIECIA).bind(p.reservationId, TASK_WYGASNIECIE_PARTNERA, p.teraz)] : []),
   ]);
   if (fotel?.meta.changes !== 1) return null;
   return (wpis?.results[0] as { amount: number } | undefined)?.amount ?? null;
@@ -141,12 +175,14 @@ export interface StanMiejsca {
   customerName: string | null;
   email: string | null;
   amount: number | null;
+  /** Etap V: czyja to rezerwacja (null = sklepu). Powtórka żądania oddaje tylko własną rezerwację. */
+  partnerId: string | null;
 }
 
 export async function stanMiejsca(db: D1Database, eventId: string, seatId: string): Promise<StanMiejsca | null> {
   return db
     .prepare(
-      `SELECT s.status, s.expiresAt, s.reservationId, s.customerName, s.email, r.amount
+      `SELECT s.status, s.expiresAt, s.reservationId, s.customerName, s.email, r.amount, r.partnerId
          FROM seats s LEFT JOIN reservations r ON r.id = s.reservationId
         WHERE s.eventId = ?1 AND s.seatId = ?2`,
     )

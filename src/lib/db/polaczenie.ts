@@ -156,6 +156,8 @@ function limiteryRezerwacji(env: Bindingi, k: Konfiguracja): Limitery {
     saldo: limiterNaObiekcie(obiekty, "saldo", [{ limit: k.limitOdczytowSaldaNaIp, oknoS: OKNO_LIMITU_MINUTOWEGO_S }]),
     zapisNaListe: limiterNaObiekcie(obiekty, "lista-zapis", [{ limit: k.limitZapisowNaListeNaIp, oknoS: OKNO_LIMITU_MINUTOWEGO_S }]),
     odczytListy: limiterNaObiekcie(obiekty, "lista-odczyt", [{ limit: k.limitOdczytowListyNaIp, oknoS: OKNO_LIMITU_MINUTOWEGO_S }]),
+    // Etap V: jeden obiekt na klucz partnera (nazwa z ID partnera), okno przesuwne 60 s.
+    partner: limiterNaObiekcie(obiekty, "partner", [{ limit: k.limitZapytanPartnera, oknoS: OKNO_LIMITU_MINUTOWEGO_S }]),
   };
 }
 

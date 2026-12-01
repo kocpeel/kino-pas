@@ -35,14 +35,20 @@
     "cf:whoami": "node scripts/cloudflare.mjs wrangler whoami",
     "staging:deploy": "opennextjs-cloudflare build && node scripts/cloudflare.mjs opennextjs-cloudflare deploy --env staging",
     "staging:db": "node scripts/cloudflare.mjs wrangler d1 migrations apply DB --remote --env staging && node scripts/cloudflare.mjs wrangler d1 execute DB --remote --env staging --command \"DELETE FROM waitlist; DELETE FROM seats; DELETE FROM events; DELETE FROM reservations; DELETE FROM inbox; DELETE FROM outbox; DELETE FROM sagas; DELETE FROM loyalty_accounts;\" && node scripts/cloudflare.mjs wrangler d1 execute DB --remote --env staging --file seed/seed.sql",
-    "test:obciazenie:k6": "k6 run tests/obciazenie/w1-ten-sam-fotel.js"
+    "test:obciazenie:k6": "k6 run tests/obciazenie/w1-ten-sam-fotel.js",
+    "partner:klucz": "node scripts/partner-klucz.mjs",
+    "pomiar": "node scripts/pomiar.mjs",
+    "pomiar:indeksy": "node --no-warnings scripts/pomiar-indeksow.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
     "@opennextjs/cloudflare": "1.20.17",
+    "mcp-handler": "2.4.0",
     "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "stripe": "^23.1.0"
+    "stripe": "^23.1.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.0",

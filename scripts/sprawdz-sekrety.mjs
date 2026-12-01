@@ -8,9 +8,10 @@ import { execSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-const WZOR = /\b(?:sk|rk)_(?:test|live)_[0-9a-zA-Z]{20,}|\bwhsec_[0-9a-zA-Z+/=]{20,}|\bre_[0-9a-zA-Z_]{20,}/;
+// Etap V: klucz partnera to `kp_test_` + 43 znaki base64url (scripts/partner-klucz.mjs); klucze z testów są krótsze.
+const WZOR = /\b(?:sk|rk)_(?:test|live)_[0-9a-zA-Z]{20,}|\bwhsec_[0-9a-zA-Z+/=_-]{20,}|\bre_[0-9a-zA-Z_]{20,}|\bkp_test_[0-9A-Za-z_-]{43}(?![0-9A-Za-z_-])/;
 const KATALOGI_PRZEGLADARKI = [".next/static", ".open-next/assets"];
-const PLIKI_ENV = [".dev.vars", ".env.produkcja", ".env.staging", ".env.cloudflare"];
+const PLIKI_ENV = [".dev.vars", ".env.produkcja", ".env.staging", ".env.cloudflare", ".env.partnerzy"];
 const NAZWA_SEKRETU = /SECRET|KEY|TOKEN/;
 const MIN_DLUGOSC_SEKRETU = 16;
 

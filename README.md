@@ -1,4 +1,4 @@
-# Kino Pas: kasa biletowa (etapy I–III)
+# Kino Pas: kasa biletowa (etapy I–V)
 
 Rezerwacja i płatność kartą przez Stripe Checkout (tryb testowy) za bilety na 3 seanse (2 sale, 8 × 10 foteli). Next.js 16 na Cloudflare Workers
 przez adapter OpenNext, baza D1, ścisły rate limiting na Durable Object (plus binding Workers Rate Limiting), mapa sali na żywo
@@ -7,7 +7,8 @@ przez Durable Object + WebSocket (`worker.ts`), sprzątanie wygasłych rezerwacj
 - Wdrożenie: https://kasa-kino.jajcokgt.workers.dev (Cron: Worker `kasa-kino-sprzatanie`: co minutę sprzątanie
   i kontrola zdrowia, raz na dobę retencja danych osobowych)
 - Zdrowie: `GET /api/zdrowie`
-- Kontrakt API: [docs/kontrakt-api.md](docs/kontrakt-api.md)
+- Kontrakt API: [docs/kontrakt-api.md](docs/kontrakt-api.md); dla partnerów (etap V: API z kluczem, powiadomienia, serwer MCP) strona `/docs`
+- Wydajność (etap V: pomiar w percentylach, `Server-Timing`, plany zapytań i indeksy): [docs/wydajnosc.md](docs/wydajnosc.md)
 - Kontrakt wewnętrzny etapu II (strony powrotu, zapis płatności, outbox, inbox): [docs/kontrakt-wewnetrzny.md](docs/kontrakt-wewnetrzny.md)
 - Lista zagrożeń (Stripe jako cudzy system): [docs/zagrozenia.md](docs/zagrozenia.md)
 - Decyzje projektowe (wyścigi, TTL, idempotencja, odporność, wycieki): [docs/decyzje.md](docs/decyzje.md)
@@ -57,17 +58,36 @@ Cron lokalnie (ta sama lokalna baza; sprzątanie, outbox do Stripe'a i kontrola 
 npm run cron:dev
 ```
 
+## Partnerzy (etap V)
+
+Klucz API partnera (np. `partner-a`, `partner-b` dla prowadzącego). Klucz trafia tylko do `.env.partnerzy` (poza gitem),
+w bazie jest jego skrót SHA-256. Ponowne wywołanie podmienia klucz (stary przestaje działać najpóźniej po 60 s):
+
+```bash
+npm run partner:klucz -- partner-a "Partner A" --lokalnie   # albo --staging, --produkcja
+```
+
+Dokumentacja dla partnerów: `/docs`. Serwer MCP: `POST /api/mcp` z nagłówkiem `Authorization: Bearer <klucz>`, np. w Claude Code:
+`claude mcp add --transport http kino-pas http://localhost:3000/api/mcp --header "Authorization: Bearer <klucz>"`.
+
+Pomiar latencji API partnera w percentylach (p50/p95/p99, z rozbiciem na etapy z `Server-Timing`) i eksperyment z indeksami:
+
+```bash
+npm run pomiar -- --base https://kasa-kino-staging.jajcokgt.workers.dev --klucz PARTNER_A_KEY_STAGING --tempo 0
+npm run pomiar:indeksy
+```
+
 ## Testy
 
 | Komenda | Co | Środowisko |
 |---|---|---|
 | `npm run test:unit` | domena, układ sali, walidacja, mapowanie błędów, odporność, statyczny test wycieków | Node |
-| `npm run test:int` | W1–W6 (współbieżność), wygasanie, idempotencja, odporność, kontrakt, Cron, kanał na żywo (Durable Object + WebSocket), płatności: sesja, webhook, inbox, outbox, płatność po czasie | workerd + prawdziwy D1 (`@cloudflare/vitest-plugin`), Stripe bez sieci |
+| `npm run test:int` | W1–W6 (współbieżność), wygasanie, idempotencja, odporność, kontrakt, Cron, kanał na żywo (Durable Object + WebSocket), płatności: sesja, webhook, inbox, outbox, płatność po czasie, partnerzy i MCP (etap V: klucz, limit 60/min, idempotencja, sprzedaż, zdarzenia z podpisem), plany zapytań (EXPLAIN) | workerd + prawdziwy D1 (`@cloudflare/vitest-plugin`), Stripe bez sieci |
 | `npm run test:ui` | komponenty: Fotel, MapaSali, Formularz, Licznik, strona powrotu, hooki (timery po odmontowaniu) | jsdom + Testing Library |
-| `npm run test:e2e` | ścieżka A → B → C z płatnością, przerwana płatność, spóźniony webhook, płatność po czasie, wygaśnięcie (TTL 8 s), dwie sesje, odświeżanie, telefon, axe, klawiatura, repertuar po „Wstecz", mapa na żywo | Playwright + `npm run dev` (środowisko `e2e`) + sztuczny Stripe (`tests/e2e/sztuczny-stripe.mjs`), bez sekretów |
+| `npm run test:e2e` | ścieżka A → B → C z płatnością, przerwana płatność, spóźniony webhook, płatność po czasie, wygaśnięcie (TTL 8 s), dwie sesje, odświeżanie, telefon, axe, klawiatura, repertuar po „Wstecz", mapa na żywo, `/docs`, API partnera, asystent AI (MCP) z płatnością użytkownika | Playwright + `npm run dev` (środowisko `e2e`) + sztuczny Stripe (`tests/e2e/sztuczny-stripe.mjs`), bez sekretów |
 | `npm run test:e2e:push` | build produkcyjny: mapa na żywo bez odpytywania, Content-Security-Policy z nonce'em | Playwright + zbudowana aplikacja w workerd |
 | `npm run test:obciazenie` | W1 (50 osób o jeden fotel), W2 (80 o różne), W3 (20 równoległych „Zapłać”), W4 (20 × ten sam webhook), W5 (płatność w wyścigu z nową rezerwacją), odczyty: niezmienniki pod prawdziwym opóźnieniem | Node + środowisko `staging` w Cloudflare (`BASE_URL=…`, `STRIPE_WEBHOOK_SECRET=…`) |
-| `npm run typecheck`, `npm run lint:wycieki`, `npm run lint:sekrety` | TypeScript, stan na poziomie modułu, klucze Stripe'a w repozytorium i plikach przeglądarki | Node |
+| `npm run typecheck`, `npm run lint:wycieki`, `npm run lint:sekrety` | TypeScript, stan na poziomie modułu, klucze Stripe'a i partnerów w repozytorium i plikach przeglądarki | Node |
 
 `npm test` uruchamia testy jednostkowe, integracyjne i UI; CI (`.github/workflows/testy.yml`) robi to samo plus e2e
 przy każdym pushu na `feature`/`main`. E2E potrzebuje przeglądarki:

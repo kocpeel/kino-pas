@@ -34,6 +34,8 @@ export const SEKRET_WEBHOOKA = "whsec_test_integracyjny";
 /** Każdy test zaczyna od czystych 3 seansów × 80 foteli. */
 export async function zasiej(db: D1Database = env.DB): Promise<void> {
   await db.batch([
+    db.prepare("DELETE FROM partner_webhooks"),
+    db.prepare("DELETE FROM partners"),
     db.prepare("DELETE FROM waitlist"),
     db.prepare("DELETE FROM seats"),
     db.prepare("DELETE FROM events"),
@@ -457,4 +459,22 @@ export function wolneZapisy(db: D1Database, opoznienieMs: number): D1Database {
       return wynik;
     },
   } as unknown as D1Database;
+}
+
+// ——— Etap V: partnerzy ———
+
+export const KLUCZ_A = "kp_test_partner_a_klucz_testowy_000000000000";
+export const KLUCZ_B = "kp_test_partner_b_klucz_testowy_000000000000";
+
+async function sha256(tekst: string): Promise<string> {
+  const skrot = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(tekst)));
+  return Array.from(skrot, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Partnerzy partner-a i partner-b z kluczami KLUCZ_A i KLUCZ_B (w bazie tylko skróty, jak na produkcji). */
+export async function dodajPartnerow(db: D1Database = env.DB): Promise<void> {
+  await db.batch([
+    db.prepare("INSERT INTO partners (id, name, keyHash, createdAt) VALUES (?1, ?2, ?3, 0)").bind("partner-a", "Partner A", await sha256(KLUCZ_A)),
+    db.prepare("INSERT INTO partners (id, name, keyHash, createdAt) VALUES (?1, ?2, ?3, 0)").bind("partner-b", "Partner B", await sha256(KLUCZ_B)),
+  ]);
 }

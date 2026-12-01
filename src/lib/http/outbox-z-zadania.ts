@@ -3,6 +3,7 @@
 // gwarantuje, że każdy job wykona się raz, kto by go nie wziął (żądanie, budzik czy Cron).
 
 import { przetworzOutbox, type UslugiOutboxu } from "../domain/outbox";
+import { wyslijZdarzeniaPartnerow } from "../partnerzy/dostarczanie";
 import { zTimeoutem } from "../resilience/timeout";
 import type { Zaleznosci } from "../zaleznosci";
 
@@ -20,7 +21,11 @@ export function ruszOutbox(z: Zaleznosci, najpierw: readonly string[] = []): voi
     return;
   }
   if (!z.db || !z.wTle) return;
-  const praca = przetworzOutbox(z.db, uslugiOutboxu(z), { zegar: z.zegar, limit: najpierw.length + 3, najpierw });
+  const db = z.db;
+  const praca = przetworzOutbox(db, uslugiOutboxu(z), { zegar: z.zegar, limit: najpierw.length + 3, najpierw }).then(() =>
+    // Po głównym torze, bo to on tworzy zdarzenia dla partnerów (np. wygaśnięcie); bez budzika nie ma drugiego toru.
+    wyslijZdarzeniaPartnerow(db, { zegar: z.zegar }),
+  );
   z.wTle(praca.catch((blad: unknown) => console.warn("Outbox w tle żądania:", blad instanceof Error ? blad.message : blad)));
 }
 

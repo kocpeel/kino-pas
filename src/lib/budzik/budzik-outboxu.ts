@@ -14,6 +14,7 @@ import { zegarSystemowy } from "../czas";
 import { najblizszyJob } from "../db/zapytania-outbox";
 import { przetworzOutbox } from "../domain/outbox";
 import { bramkaResendZeSrodowiska, type SrodowiskoResend } from "../maile/resend";
+import { wyslijZdarzeniaPartnerow } from "../partnerzy/dostarczanie";
 import { bramkaZeSrodowiska, type SrodowiskoStripe } from "../platnosci/stripe";
 import { uslugaPunktowZeSrodowiska, type SrodowiskoPunktow } from "../punkty/usluga";
 
@@ -42,7 +43,11 @@ export class BudzikOutboxu extends DurableObject<SrodowiskoBudzika> {
       punkty: uslugaPunktowZeSrodowiska(this.env),
       maile: bramkaResendZeSrodowiska(this.env),
     };
-    await przetworzOutbox(this.env.DB, uslugi, { zegar: zegarSystemowy, limit: JOBOW_NA_ALARM });
+    // Dwa tory naraz (grodzie): szeregowy outbox i równoległa wysyłka zdarzeń do partnerów (etap V).
+    await Promise.all([
+      przetworzOutbox(this.env.DB, uslugi, { zegar: zegarSystemowy, limit: JOBOW_NA_ALARM }),
+      wyslijZdarzeniaPartnerow(this.env.DB, { zegar: zegarSystemowy }),
+    ]);
     // Błąd wyżej = runtime ponowi alarm sam. Tu: następny termin z bazy (także jobów odłożonych w tym przebiegu).
     const kiedy = await najblizszyJob(this.env.DB);
     if (kiedy !== null) await this.ctx.storage.setAlarm(Math.max(kiedy, Date.now() + MIN_ODSTEP_MS));
