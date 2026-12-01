@@ -5,6 +5,7 @@
 
 import type { StatusMiejsca } from "../domain/typy";
 import { zdanieOfertaKupiona } from "./zapytania-listy";
+import { zdanieRozeslijZdarzenie, type ZdarzeniePartnera } from "./zapytania-partnerow";
 
 export interface WierszRezerwacji {
   id: string;
@@ -30,11 +31,17 @@ export interface WierszRezerwacji {
   movie: string | null;
   hall: string | null;
   startsAt: string | null;
+  createdAt: number;
+  /** Etap V: partner, który założył rezerwację (null = sklep), droga sprzedaży i chwila sprzedaży przez partnera. */
+  partnerId: string | null;
+  channel: "api" | "mcp" | null;
+  confirmedAt: number | null;
 }
 
 const SQL_REZERWACJA = `
 SELECT r.id, r.eventId, r.seatId, r.amount, r.expiresAt, r.stripeSessionId, r.stripeSessionUrl,
        r.paymentIntentId, r.refundStatus, r.pointsUsed, r.pointsEarned, r.pointsStatus, r.emailStatus,
+       r.createdAt, r.partnerId, r.channel, r.confirmedAt,
        s.status AS seatStatus, s.code, s.email AS seatEmail, s.customerName,
        e.movie, e.hall, e.startsAt
   FROM reservations r
@@ -106,11 +113,13 @@ UPDATE seats
    AND (status = 'free' OR (status = 'reserved' AND (reservationId = ?1 OR expiresAt <= ?3)))`;
 
 // Ta płatność dała bilet, jeśli fotel właśnie należy do rezerwacji, a żadna płatność nie jest jeszcze zapisana.
+// Etap V: bilet sprzedany przez partnera (confirmedAt) nie jest biletem tej płatności, więc ona wraca do klienta.
 const SQL_ZAPISZ_PLATNOSC = `
 UPDATE reservations
    SET paymentIntentId = ?2, paidAt = ?3
  WHERE id = ?1
    AND paymentIntentId IS NULL
+   AND confirmedAt IS NULL
    AND EXISTS (SELECT 1 FROM seats WHERE reservationId = ?1 AND status = 'purchased')`;
 
 // W tej samej transakcji: płatność, która nie dała biletu, trafia do zwrotu.
@@ -216,6 +225,8 @@ export interface Ksiegowanie {
   zwrot: NowyJob;
   /** Punkty za zakup, zapisywane, gdy ta płatność da bilet. */
   punktyZaZakup: number;
+  /** Etap V: rezerwacja partnera (np. z asystenta AI) — ticket.purchased dla jego adresów, gdy ta płatność da bilet. */
+  zdarzeniePartnera?: ZdarzeniePartnera | undefined;
 }
 
 export interface WynikKsiegowania {
@@ -258,6 +269,10 @@ export async function zaksieguj(db: D1Database, k: Ksiegowanie): Promise<WynikKs
     zdania.push(db.prepare(SQL_KROK_BILET).bind(k.reservationId, k.paymentIntentId, k.teraz));
     // Etap IV: miejsce z listy oczekujących kupione, zapis na liście kończy się jako `done`.
     zdania.push(zdanieOfertaKupiona(db, k.reservationId, k.teraz));
+    // Etap V, karta B: użytkownik zapłacił za miejsce zarezerwowane przez asystenta partnera.
+    if (k.zdarzeniePartnera) {
+      zdania.push(zdanieRozeslijZdarzenie(db, k.zdarzeniePartnera, "biletZPlatnosci", k.teraz, k.paymentIntentId));
+    }
   }
   zdania.push(db.prepare(SQL_ODDAJ_PUNKTY).bind(k.reservationId, `${TASK_ODDANIE_PUNKTOW}:${k.reservationId}`, dane, k.teraz));
   zdania.push(db.prepare(SQL_STATUS_ODDANIA).bind(k.reservationId));

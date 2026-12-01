@@ -4,6 +4,7 @@
 // `e2e` czyta `.dev.vars.e2e` zamiast `.dev.vars`.
 
 import { execSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 
 const PORT = process.env.E2E_PORT || "3100";
@@ -24,6 +25,13 @@ writeFileSync(
 wrangler("d1 migrations apply DB --local --env e2e");
 wrangler('d1 execute DB --local --env e2e --command "DELETE FROM waitlist; DELETE FROM seats; DELETE FROM events; DELETE FROM reservations; DELETE FROM inbox; DELETE FROM outbox; DELETE FROM sagas; DELETE FROM loyalty_accounts;"');
 wrangler("d1 execute DB --local --env e2e --file seed/seed.sql");
+// Etap V: dwaj partnerzy z jawnymi kluczami testowymi (tylko ta lokalna baza; te same klucze zna tests/e2e/partner.spec.ts).
+const skrot = (klucz) => createHash("sha256").update(klucz).digest("hex");
+wrangler(
+  `d1 execute DB --local --env e2e --command "DELETE FROM partner_webhooks; DELETE FROM partners; ` +
+    `INSERT INTO partners (id, name, keyHash, createdAt) VALUES ` +
+    `('partner-a', 'Partner A (e2e)', '${skrot("kp_test_e2e_partner_a")}', 0), ('partner-b', 'Partner B (e2e)', '${skrot("kp_test_e2e_partner_b")}', 0);"`,
+);
 
 const stripe = spawn("node tests/e2e/sztuczny-stripe.mjs", {
   stdio: "inherit",

@@ -1,4 +1,4 @@
-# Lista zagrożeń: cudze systemy (Stripe, Voucherify, Resend)
+# Lista zagrożeń: cudze systemy (Stripe, Voucherify, Resend) i partnerzy
 
 Stripe ma własne dane i własne awarie, a nasza transakcja obejmuje tylko naszą bazę. Każde zagrożenie niżej ma kartę
 (strażnika w kodzie) i test. Oznaczenia narzędzi jak w E07: 📤 outbox, 🔑 klucz idempotencji, 📥 inbox, ⚖️ świadomy wybór.
@@ -81,9 +81,32 @@ o tym może nie przyjść albo przyjść podrobiony. Szczegóły w
 | D45 | Osoba z ofertą wydała punkty, a potem oferta odpadła (wypisanie, odbity mail) | Punkty przepadają | Rezerwacja wygasa od razu, a strażnik jej sesji dostaje termin „teraz”: wygasza sesję i oddaje punkty | `lista.test.ts`, `punkty.test.ts` |
 | D46 | Płatność za ofertę dociera po jej końcu | Dwie osoby z tym samym miejscem | Zasady etapu II: bilet tylko, gdy płatność przed `expiresAt` i fotel nadal tej rezerwacji; inaczej zwrot pieniędzy i punktów | `platnosci.test.ts`, `punkty.test.ts` |
 
+### Etap V: partnerzy (API z kluczem, powiadomienia, MCP)
+
+| # | Zagrożenie | Co by się stało | Strażnik | Test |
+|---|---|---|---|---|
+| D47 | Wyciek bazy albo logów | Ktoś podszywa się pod partnera | W bazie tylko skrót SHA-256 klucza (256 bitów losowości: zgadywanie nierealne), klucz tylko w `.env.partnerzy` poza gitem, skaner sekretów zna jego wzór | `partnerzy.test.ts` (jednostkowe), `lint:sekrety` |
+| D48 | Partner czyta albo sprzedaje cudzą rezerwację (IDOR) | Wyciek kodu biletu, cudza sprzedaż | Każda operacja sprawdza `reservations.partnerId`; cudza wygląda jak nieistniejąca (404); `confirm` ma partnera w warunku `UPDATE` | `partnerzy.test.ts`, `mcp.test.ts`, e2e |
+| D49 | Zalew z jednego klucza (pętla w kodzie partnera, asystent AI) | Przeciążona baza, inni partnerzy i sklep cierpią | Limit 60/min na klucz w Durable Objekcie (okno przesuwne, API i MCP razem), 429 z `Retry-After` i `X-RateLimit-*`; drugi klucz działa dalej | `partnerzy.test.ts` (61. żądanie), `odpornosc` jednostkowe |
+| D50 | Ponowienie POST rezerwacji (timeout u partnera) | Dwie rezerwacje dla jednego zamówienia | Idempotency-Key jak w Stripe: zapisany w historii rezerwacji (UNIQUE w przestrzeni partnera), ta sama odpowiedź także równolegle i po wygaśnięciu, inne dane → 422; bez klucza identyczne żądanie oddaje tę samą rezerwację | `partnerzy.test.ts` |
+| D51 | Ten sam Idempotency-Key u dwóch partnerów albo u partnera i w sklepie | Partner dostaje cudzą rezerwację | Klucz partnera to `partner/<id>/<klucz>`, a `/` nie przechodzi walidacji nagłówka sklepu | `partnerzy.test.ts` |
+| D52 | Partner sprzedaje miejsce, za które klient właśnie płaci kartą | Jedno miejsce sprzedane dwa razy, partner rozliczony za bilet opłacony kartą | Kanał zapisany przy rezerwacji: `api` sprzedaje tylko partner (`checkout` → 409), `mcp` tylko płatność (`confirm` → 402); płatność nie przypisze się do sprzedaży partnera i wraca do klienta | `partnerzy.test.ts` |
+| D53 | `confirm` po `expiresAt` | Partner sprzedaje miejsce, które ma już innego właściciela | Warunek `expiresAt > teraz` w tym samym `UPDATE` co bilet; po czasie 410 i miejsce wolne | `partnerzy.test.ts` |
+| D54 | Sprzedaż albo wygaśnięcie bez zdarzenia (dual write) | Partner nie wie o bilecie albo wygasłej rezerwacji | 📤 Zdarzenie w outboksie w tej samej transakcji co bilet (`confirm`, płatność) albo stwierdzone wygaśnięcie; ≥1 z backoffem i DLQ | `partnerzy.test.ts` |
+| D55 | Wygasanie leniwe: nikt nie zapisuje „wygasła” | `reservation.expired` nie wychodzi albo wychodzi przy pierwszym odczycie | Job `partner-wygasniecie` z terminem `expiresAt` w transakcji z rezerwacją; budzik outboxu w tej sekundzie (zmierzone 0,6 s), odczyt leniwie, Cron jako siatka | `partnerzy.test.ts`, pomiar na zbudowanym Workerze |
+| D56 | Płatność sprzed `expiresAt` dochodzi później | Partner dostaje `reservation.expired`, a potem `ticket.purchased` | Wygaśnięcie rezerwacji z sesją płatności czeka na strażnika sesji, który pyta Stripe'a o stan | `partnerzy.test.ts` |
+| D57 | Wolny albo leżący serwer partnera | Spóźnione maile z ofertą, zwroty i punkty (terminy 15–30 s) | 🧱 Grodzie: osobny, równoległy tor wysyłki do partnerów, timeout 5 s na próbę, backoff, DLQ | `partnerzy.test.ts`, przegląd kodu |
+| D58 | Fałszywe zdarzenie u partnera albo odtworzenie starego | Partner wydaje bilet, którego nie ma | ✍️ `X-Signature` = HMAC-SHA256 z `X-Timestamp.ciało` sekretem adresu; `/docs` pokazuje sprawdzanie w stałym czasie i odrzucanie starych znaczników | `partnerzy.test.ts` (podpis jak w przykładzie z `/docs`) |
+| D59 | Adres powiadomień wskazuje sieć wewnętrzną, nasz serwer albo przekierowuje (SSRF) | Nasz Worker odpytuje cudze albo własne usługi | Tylko `https`, bez loginu w adresie, nie nasz host, bez śledzenia przekierowań, `global_fetch_strictly_public` (tylko publiczny internet), najwyżej 5 adresów | `partnerzy.test.ts` (jednostkowe i integracyjne) |
+| D60 | Asystent AI płaci za użytkownika albo „sprzedaje” bez płatności | Bilet bez pieniędzy | MCP nie ma narzędzia płatności ani sprzedaży; `reserve_seat` daje tylko `paymentUrl`, a rezerwacji z MCP nie da się potwierdzić w API (402) | `mcp.test.ts`, e2e (płaci użytkownik w przeglądarce) |
+
 ## Czego ta lista nie obejmuje
 
 - **Spory i chargebacki:** w trybie testowym ich nie ma.
 - **Mail do każdego klienta:** bez własnej domeny Resend wysyła tylko do właściciela konta i na adresy testowe. Pozostali
   klienci mają bilet i podsumowanie na stronie biletu, a strona mówi, że maila nie wysłaliśmy (D26).
 - **Globalny stan bezpiecznika:** liczy się osobno w każdym izolacie, więc przy awarii Stripe'a chwilę potrwa, zanim otworzy się wszędzie.
+- **Natychmiastowe odcięcie klucza partnera:** izolat pamięta sprawdzony klucz 60 s (pomiar: ten etap kosztował ok. 10 ms na
+  każde żądanie), więc wyłączony klucz działa jeszcze najwyżej minutę.
+- **Limit partnera przy awarii limitera:** jak wszystkie limity, przepuszcza po 1 s bez odpowiedzi (fail-open); poprawność sprzedaży
+  trzyma baza.

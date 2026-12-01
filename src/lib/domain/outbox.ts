@@ -14,6 +14,10 @@
 // Etap IV (lista oczekujących):
 //   lista-kolejka         karta B: zwolnione miejsca dla kolejnych osób z kolejki, koniec ofert
 //   mail-oferta           karta C: mail z ofertą; trwała odmowa Resend = oferta odpada, kolejka idzie dalej
+//
+// Etap V (partnerzy):
+//   partner-wygasniecie   karta B: w chwili expiresAt rezerwacji partnera — wygasła bez sprzedaży? → reservation.expired
+//   partner-zdarzenie     NIE tutaj: wysyłka zdarzeń do partnerów ma własny, równoległy tor (partnerzy/dostarczanie.ts)
 
 import type { Zegar } from "../czas";
 import {
@@ -55,6 +59,8 @@ import {
   zdaniaOdrzucOferte,
   zdanieMailOfertyWyslany,
 } from "../db/zapytania-listy";
+import { TASK_WYGASNIECIE_PARTNERA } from "../db/zapytania-miejsca";
+import { zdanieRozeslijZdarzenie } from "../db/zapytania-partnerow";
 import { BladMaila, type BramkaMaili } from "../maile/resend";
 import { mailBiletu } from "../maile/szablon-biletu";
 import { mailOferty } from "../maile/szablon-oferty";
@@ -70,6 +76,7 @@ import {
   type UslugaPunktow,
 } from "./konto-punktowe";
 import { przesunKolejke } from "./lista-oczekujacych";
+import { zdarzenieDlaPartnera } from "./zdarzenia-partnera";
 import {
   CO_ILE_STRAZNIK_MS,
   rozliczPlatnosc,
@@ -454,8 +461,39 @@ async function wyslijMailOferty(db: D1Database, u: UslugiOutboxu, job: JobOutbox
   return GOTOWE;
 }
 
+/**
+ * Etap V, karta B: chwila wygaśnięcia rezerwacji partnera (job powstał w transakcji z rezerwacją, termin = expiresAt).
+ * Wygasanie jest leniwe, więc to jest moment, w którym karta B się o nim dowiaduje. Gdy rezerwacja ma sesję płatności
+ * (asystent AI dał użytkownikowi link), czekamy na strażnika sesji: płatność sprzed expiresAt mogła jeszcze nie dojść
+ * webhookiem i wtedy rezerwacja kończy się biletem (ticket.purchased), a nie wygaśnięciem.
+ */
+async function pilnujWygasnieciaPartnera(db: D1Database, job: JobOutboxu, teraz: number): Promise<Wynik> {
+  const { reservationId } = czytajDane<{ reservationId: string }>(job, ["reservationId"]);
+  const r = await znajdzRezerwacje(db, reservationId);
+  if (!r || !r.partnerId) {
+    await potwierdzJob(db, job.id, teraz);
+    return GOTOWE;
+  }
+  const status = statusRezerwacji(r, teraz);
+  if (status === "paid") {
+    await potwierdzJob(db, job.id, teraz);
+    return GOTOWE;
+  }
+  if (status === "held") return { rodzaj: "odlozony", doKiedy: r.expiresAt };
+  const straznik = await db
+    .prepare(`SELECT visibleAt FROM outbox WHERE id = ?1 AND completedAt IS NULL AND hasError = 0`)
+    .bind(`${TASK_STRAZNIK_SESJI}:${r.id}`)
+    .first<{ visibleAt: number }>();
+  if (straznik) return { rodzaj: "odlozony", doKiedy: Math.max(teraz, straznik.visibleAt) + 1000 };
+  const zdarzenie = await zdarzenieDlaPartnera("reservation.expired", r, teraz);
+  await db.batch([zdanieRozeslijZdarzenie(db, zdarzenie, "wygasla", teraz), zdanieAck(db, job.id, teraz)]);
+  return GOTOWE;
+}
+
 function wykonaj(db: D1Database, u: UslugiOutboxu, zegar: Zegar, job: JobOutboxu, teraz: number): Promise<Wynik> {
   switch (job.task) {
+    case TASK_WYGASNIECIE_PARTNERA:
+      return pilnujWygasnieciaPartnera(db, job, teraz);
     case TASK_ZWROT:
       return wykonajZwrot(db, u, job, teraz);
     case TASK_STRAZNIK_SESJI:

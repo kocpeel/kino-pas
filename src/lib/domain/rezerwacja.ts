@@ -60,6 +60,11 @@ export interface OpcjeRezerwacji {
   ttlMs: number;
   limitNaEmail: number;
   noweId?: () => string;
+  /**
+   * Etap V: rezerwacja partnera (API albo MCP). Ta sama logika co w sklepie (karty A i C nie mają własnej),
+   * a do historii trafiają partner, kanał i klucz idempotencji w przestrzeni partnera.
+   */
+  partner?: miejsca.PartnerRezerwacji | undefined;
 }
 
 export interface WynikRezerwacji {
@@ -99,6 +104,7 @@ export async function zarezerwuj(
       idempotencyKey: klucz,
       teraz: opcje.teraz,
       limitNaEmail: opcje.limitNaEmail,
+      partner: opcje.partner,
     });
   } catch (blad) {
     // Równoległe żądanie z tym samym kluczem zapisało go pierwsze (na innym fotelu).
@@ -120,6 +126,7 @@ export async function zarezerwuj(
   const stan = await miejsca.stanMiejsca(db, wejscie.eventId, wejscie.seatId);
   // Identyczne żądanie (ten sam seans, fotel, imię i e-mail) bez klucza albo z innym kluczem, gdy fotel trzyma
   // już ważna rezerwacja tego klienta: to podwójne kliknięcie albo ponowienie, więc oddajemy tę samą rezerwację.
+  // Tylko temu, kto ją założył (sklep albo ten sam partner): partner nie dostanie cudzej rezerwacji.
   if (
     stan?.status === "reserved" &&
     stan.reservationId &&
@@ -127,7 +134,8 @@ export async function zarezerwuj(
     stan.expiresAt > opcje.teraz &&
     stan.amount !== null &&
     stan.email === wejscie.email &&
-    stan.customerName === wejscie.name
+    stan.customerName === wejscie.name &&
+    (stan.partnerId ?? null) === (opcje.partner?.partnerId ?? null)
   ) {
     return powtorka({ reservationId: stan.reservationId, expiresAt: stan.expiresAt, amount: stan.amount });
   }

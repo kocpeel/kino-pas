@@ -10,12 +10,14 @@ export interface JobOutboxu {
   totalTried: number;
 }
 
+// Etap V: zdarzenia dla partnerów (`partner-zdarzenie`) mają własny, równoległy tor (partnerzy/dostarczanie.ts),
+// więc ten szeregowy ich nie bierze: wolny serwer partnera nie zatrzyma zwrotów ani maili z listy oczekujących.
 const SQL_CLAIM = `
 UPDATE outbox
    SET visibleAt = ?2,
        totalTried = totalTried + 1
  WHERE id = (SELECT id FROM outbox
-              WHERE completedAt IS NULL AND hasError = 0 AND visibleAt <= ?1
+              WHERE completedAt IS NULL AND hasError = 0 AND visibleAt <= ?1 AND task <> 'partner-zdarzenie'
               ORDER BY visibleAt
               LIMIT 1)
 RETURNING id, task, input, totalTried`;
@@ -24,7 +26,7 @@ const SQL_CLAIM_PO_ID = `
 UPDATE outbox
    SET visibleAt = ?3,
        totalTried = totalTried + 1
- WHERE id = ?1 AND completedAt IS NULL AND hasError = 0 AND visibleAt <= ?2
+ WHERE id = ?1 AND completedAt IS NULL AND hasError = 0 AND visibleAt <= ?2 AND task <> 'partner-zdarzenie'
 RETURNING id, task, input, totalTried`;
 
 /** Bierze konkretny job, jeśli jest gotowy i nikt go właśnie nie robi (ten sam warunek co zwykły claim). */

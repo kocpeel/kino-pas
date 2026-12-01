@@ -18,7 +18,7 @@ export class LimiterZadan extends DurableObject {
   // Kopia zapisu w pamięci; najwyżej max(limit) znaczników czasu.
   private trafienia: number[] | null = null;
 
-  async sprobuj(reguly: RegulaLimitu[]): Promise<{ dozwolone: boolean; ponowZaMs: number }> {
+  async sprobuj(reguly: RegulaLimitu[]): Promise<{ dozwolone: boolean; ponowZaMs: number; pozostalo?: number }> {
     if (reguly.length === 0) return { dozwolone: true, ponowZaMs: 0 };
     // Bramka wejściowa obiektu nie wpuszcza kolejnego żądania w trakcie tego odczytu.
     this.trafienia ??= (await this.ctx.storage.get<number[]>(KLUCZ_TRAFIEN)) ?? [];
@@ -27,11 +27,13 @@ export class LimiterZadan extends DurableObject {
     this.trafienia = ocena.trafienia;
     if (ocena.dozwolone) {
       // Stan w pamięci jest już zaktualizowany, więc czekanie na zapis nie psuje atomowości.
+      // (Pomiar etapu V: odpowiedź obiektu trwa ok. 35 ms i to nie przez ten zapis: wersja bez czekania na
+      // potwierdzenie, allowUnconfirmed, nie dała poprawy i została cofnięta. Zob. docs/wydajnosc.md.)
       const wygasa = teraz + Math.max(...reguly.map((r) => r.oknoS * 1000));
       await this.ctx.storage.put({ [KLUCZ_TRAFIEN]: ocena.trafienia, [KLUCZ_WYGASA]: wygasa });
       await this.ctx.storage.setAlarm(wygasa);
     }
-    return { dozwolone: ocena.dozwolone, ponowZaMs: ocena.ponowZaMs };
+    return { dozwolone: ocena.dozwolone, ponowZaMs: ocena.ponowZaMs, pozostalo: ocena.pozostalo };
   }
 
   /**

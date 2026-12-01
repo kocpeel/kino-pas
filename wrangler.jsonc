@@ -75,7 +75,11 @@
     // Zob. README.
     "VOUCHERIFY_CALLS_PER_HOUR": "90",
     "VOUCHERIFY_READS_PER_HOUR": "40",
-    "LOYALTY_CACHE_SECONDS": "30"
+    "LOYALTY_CACHE_SECONDS": "30",
+    // Etap V: limit klucza partnera (API i MCP razem) z kontraktu i pamięć sprawdzonego klucza w izolacie.
+    // Klucze: node scripts/partner-klucz.mjs <partnerId> "<nazwa>" --produkcja (w bazie tylko skrót).
+    "PARTNER_REQUESTS_PER_MINUTE": "60",
+    "PARTNER_KEY_CACHE_SECONDS": "60"
   },
 
   "env": {
@@ -162,7 +166,10 @@
         // produkcji jej części. Staging nie ma Crona, więc wywołuje Voucherify tylko przy saldzie i checkoucie.
         "VOUCHERIFY_CALLS_PER_HOUR": "10",
         "VOUCHERIFY_READS_PER_HOUR": "5",
-        "LOYALTY_CACHE_SECONDS": "30"
+        "LOYALTY_CACHE_SECONDS": "30",
+        // Etap V: pomiar latencji API partnera (scripts/pomiar.mjs) potrzebuje setek żądań na minutę z jednego klucza.
+        "PARTNER_REQUESTS_PER_MINUTE": "100000",
+        "PARTNER_KEY_CACHE_SECONDS": "60"
       }
     }
   }

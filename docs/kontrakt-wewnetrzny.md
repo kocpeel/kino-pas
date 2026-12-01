@@ -1,4 +1,4 @@
-# Kontrakt wewnętrzny etapów II i III
+# Kontrakt wewnętrzny etapów II–V
 
 Ustalenia między kartami A, B i C: adresy stron powrotu, sposób zapisu płatności, outbox i inbox.
 Kontrakt zewnętrzny jest w [kontrakt-api.md](kontrakt-api.md), a zagrożenia w [zagrozenia.md](zagrozenia.md).
@@ -76,9 +76,11 @@ Kto wykonuje joby (od etapu III/IV; ten sam claim, więc job nie wykona się dwa
 | `stripe-refund` | `stripe-refund:<paymentIntentId>` | `paymentIntentId`, `reservationId` | Zwrot płatności, która nie dała biletu. Zapisywany w tej samej transakcji co zdarzenie w inboxie. |
 | `lista-kolejka` | `lista-kolejka:<eventId>` | `eventId`, `ttlMs` | Etap IV, karta B: przesuwa kolejkę listy oczekujących (oferty dla czekających, `missed` po końcu oferty). Termin: najbliższe wygaśnięcie rezerwacji na sali, gdy ktoś czeka; po odbitym mailu albo wypisaniu od razu. Gdy ktoś nadal czeka, odkłada się na następne wygaśnięcie. |
 | `mail-oferta` | `mail-oferta:<reservationId>` (klucz Resend `oferta/<reservationId>`) | `waitlistId`, `reservationId`, `ttlMs` | Etap IV, karta C: mail z ofertą (wydarzenie, miejsce, link do zapłaty, godzina końca). Zapisywany w transakcji z ofertą. Trwała odmowa Resend = oferta odpada (`missed`) i kolejka rusza od razu. |
+| `partner-wygasniecie` | `partner-wygasniecie:<reservationId>` | `reservationId` | Etap V, karta B: powstaje w transakcji z rezerwacją partnera, termin = `expiresAt`. Rezerwacja wygasła bez sprzedaży → `reservation.expired` dla adresów partnera (jedna transakcja z ackiem). Gdy rezerwacja ma sesję płatności, najpierw czeka na strażnika sesji. |
+| `partner-zdarzenie` | `partner-zdarzenie:<webhookId>:<eventId>` | `webhookId`, `event` | Etap V, karta B: jedno zdarzenie na jeden adres partnera. **Osobny, równoległy tor** (`partnerzy/dostarczanie.ts`), nie ten szeregowy. 2xx = ack, inaczej backoff i DLQ. |
 | `stripe-session-watch` | `stripe-session-watch:<reservationId>` | `reservationId`, `sessionId` | Strażnik sesji. Co minutę, dopóki rezerwacja żyje: sesja opłacona, a webhook nie dotarł → rozlicza. Rezerwacja wygasła, a sesja otwarta → wygasza sesję. Rezerwacja opłacona → koniec, bez pytania Stripe'a. |
 
-Awaria: backoff 1, 2, 4… min, najwyżej godzina. Po 8 próbach (około 3 godziny) job idzie do DLQ (`hasError = 1`),
+Awaria: backoff 1, 2, 4… min, najwyżej godzina. Po 8 próbach (około 2 godzin) job idzie do DLQ (`hasError = 1`),
 zwrot dostaje `refundStatus = 'failed'`, a Cron wysyła alert. Ponowienie po naprawie przyczyny:
 
 ```sql
@@ -245,3 +247,76 @@ dwóch miejsc.
 
 `waitlist-test`: jedna sala 1 × 2 (fotele `A1`, `A2`), cena 32 zł. Na produkcję wstawia je migracja 0007 (seed tam nie
 działa), a w testach seed. Kupione bilety zostają, więc kolejny test na produkcji potrzebuje wolnych miejsc.
+
+## Etap V: partnerzy (API, powiadomienia, MCP)
+
+Kontrakt zewnętrzny jest na stronie `/docs` (i skrótem w [kontrakt-api.md](kontrakt-api.md)), pomiar w
+[wydajnosc.md](wydajnosc.md), nowe zagrożenia w [zagrozenia.md](zagrozenia.md) (D47–D60).
+
+### Jak karty A i C korzystają z jednej logiki rezerwacji
+
+```
+karta A: /api/partner/v1/…  ┐                                               ┌─ zarezerwuj (etap I: warunkowy UPDATE)
+                            ├─ obsluzZadaniePartnera ─ partnerzy/uslugi.ts ─┤  + partnerId, channel, idemKey w historii
+karta C: /api/mcp (MCP)     ┘  klucz → limit → handler                      └─ statusRezerwacji / zapiszSprzedazPartnera
+```
+
+- Obie karty wołają tych samych funkcji z `partnerzy/uslugi.ts` (`rezerwujDlaPartnera`, `stanDlaPartnera`), a te tej samej
+  `zarezerwuj` co sklep. Wyścig o fotel, idempotencja, pierwszeństwo listy oczekujących i limit aktywnych rezerwacji na e-mail
+  działają więc dla partnera tak samo jak w sklepie. Różnią się tylko kanałem zapisanym w historii.
+- Ten sam wrapper (`http/trasy-partnera.ts`): klucz z `Authorization: Bearer` (w bazie skrót SHA-256, w izolacie pamięć 60 s),
+  limit klucza 60/min (Durable Object `LimiterZadan`, okno przesuwne, wspólny dla API i MCP), błędy `{ error: { code, message } }`,
+  `Server-Timing` i `X-RateLimit-*`.
+
+### Droga sprzedaży zależy od kanału (jedna na rezerwację)
+
+| `channel` | Kto rezerwuje | Kto sprzedaje | Czego nie wolno |
+|---|---|---|---|
+| `api` | partner przez API | partner: `POST …/confirm` (bilet bez Stripe'a, `confirmedAt`, rozliczenie raz w miesiącu) | zapłacić w sklepie (`checkout` → 409 `partner_sale`) |
+| `mcp` | asystent AI przez MCP | użytkownik kartą pod `paymentUrl` (zwykła płatność z etapów II–III, z punktami) | potwierdzić u partnera (`…/confirm` → 402 `payment_required`) |
+| `NULL` | sklep (etapy I–IV) | klient kartą | – |
+
+Kanał jest niezmienny od chwili rezerwacji, więc jedno miejsce nie zostanie sprzedane dwa razy (raz przez partnera, raz kartą),
+a wyścigu „partner potwierdza, a klient płaci” nie ma z czego zbudować. Na wszelki wypadek płatność Stripe'a nie przypisze się
+do rezerwacji z `confirmedAt` (`SQL_ZAPISZ_PLATNOSC`), więc gdyby jednak doszła, wraca do klienta jak każda płatność bez biletu.
+Sprzedaż przez partnera nie nalicza punktów i nie wysyła maila z biletem: pieniądze nie przeszły przez nas, a z klientem
+rozmawia partner (dostaje kod biletu w odpowiedzi i w `ticket.purchased`).
+
+### Skąd karta B wie o sprzedaży i wygaśnięciu
+
+Karta B nikogo nie pyta: **zdarzenie powstaje w outboksie w tej samej transakcji co skutek**, którego dotyczy, osobno dla każdego
+aktywnego adresu partnera (`INSERT … SELECT FROM partner_webhooks`, warunek skutku w tym samym zdaniu):
+
+| Zdarzenie | Gdzie powstaje (ta sama transakcja) | Warunek w zdaniu |
+|---|---|---|
+| `ticket.purchased` (`api`) | `zapiszSprzedazPartnera`: bilet + `confirmedAt` + zdarzenia | `confirmedAt` ustawione i fotel kupiony |
+| `ticket.purchased` (`mcp`) | `zaksieguj` (płatność Stripe'a, etap II): bilet + inbox + kroki sagi + zdarzenia | bilet dała TA płatność (`paymentIntentId`) |
+| `reservation.expired` | job `partner-wygasniecie` (powstał w transakcji z rezerwacją, termin `expiresAt`): zdarzenia + ack | fotel nie jest kupiony przez tę rezerwację |
+
+Wygasanie jest leniwe (nikt nie zapisuje „wygasła”), więc do wygaśnięcia potrzebny jest job z terminem: budzik outboxu wykona
+go w tej sekundzie (zmierzone 0,6 s po `expiresAt`), odczyt `GET /api/partner/v1/reservations/:id` dokańcza go leniwie, a Cron
+jest siatką. Rezerwacja z otwartą sesją płatności czeka na strażnika sesji: płatność sprzed `expiresAt` mogła jeszcze nie dojść
+webhookiem i wtedy kończy się `ticket.purchased`, a nie `reservation.expired`.
+
+ID zdarzenia wynika z typu i rezerwacji (`evt_` + SHA-256), ID joba z adresu i zdarzenia: powtórka transakcji niczego nie dubluje,
+a partner rozpoznaje duplikat dostarczenia po `id`. Adres dodany później nie dostaje starych zdarzeń; wyłączony (`DELETE`)
+nie dostaje już żadnych, także tych czekających na ponowienie (wysyłka sprawdza `disabledAt`).
+
+### Wysyłka: osobny tor (grodzie)
+
+Szeregowy tor outboxu robi rzeczy z terminami (mail z ofertą 30 s po wygaśnięciu, punkty 15 s po `expiresAt`). Wolny serwer
+partnera (do 5 s na próbę) nie może ich opóźnić, więc `partner-zdarzenie` ma własny tor: jedno zdanie bierze do 20 zdarzeń naraz
+i wysyła je równolegle. Budzik i Cron uruchamiają oba tory jednocześnie, a żądanie bez budzika (`next dev`) najpierw główny, potem
+tor partnerów. Podpis: `X-Signature` = HMAC-SHA256(sekret adresu, `${X-Timestamp}.${ciało}`), szesnastkowo. Bez przekierowań,
+fetch tylko do publicznego internetu (`global_fetch_strictly_public` w obu Workerach).
+
+### Gdzie zapisujemy (migracja 0008)
+
+- **`partners`**: `id`, `name`, `keyHash` (SHA-256 klucza, UNIQUE), `disabledAt`. Klucz zakłada
+  `npm run partner:klucz -- <id> "<nazwa>" --produkcja`: sam klucz trafia tylko do `.env.partnerzy` (poza gitem).
+- **`reservations`** (nowe kolumny): `partnerId`, `channel`, `confirmedAt`, `idemKey` (`partner/<id>/<klucz>`, UNIQUE),
+  `requestHash` (SHA-256 danych pierwszego żądania). Idempotency-Key partnera żyje w historii, a nie przy fotelu, więc
+  powtórka oddaje tę samą odpowiedź także po wygaśnięciu (jak Stripe); `/` nie występuje w kluczu z nagłówka, więc klucz
+  partnera nie zderzy się z kluczem klienta sklepu.
+- **`partner_webhooks`**: `id` (`wh_…`), `partnerId`, `url`, `secret` (`whsec_…`, potrzebny do podpisu), `disabledAt`.
+  Najwyżej 5 aktywnych adresów na partnera (sprawdzenie i zapis w jednym zdaniu).

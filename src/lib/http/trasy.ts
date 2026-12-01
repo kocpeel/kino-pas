@@ -43,7 +43,7 @@ function poKolejce(z: Zaleznosci, eventId: string, oferty: readonly string[]): v
  * zanim podamy mapę albo przyjmiemy rezerwację (pierwszeństwo listy przed przypadkowym klientem). Kolejka to
  * dodatek: jej awaria nie psuje odczytu ani rezerwacji, bo przesunie ją job `lista-kolejka` i Cron.
  */
-async function przesunKolejkeLeniwie(z: Zaleznosci, eventId: string): Promise<void> {
+export async function przesunKolejkeLeniwie(z: Zaleznosci, eventId: string): Promise<void> {
   if (!z.db || !czyPoprawneIdSeansu(eventId)) return;
   try {
     const wynik = await wPuli(z, "zakup", async (db) =>

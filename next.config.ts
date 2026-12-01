@@ -28,6 +28,15 @@ function nextConfig(dev: boolean): NextConfig {
     // Osobny katalog dla serwera e2e, żeby mógł działać obok zwykłego `next dev`.
     distDir: process.env.NEXT_DIST_DIR || ".next",
     poweredByHeader: false,
+    // Etap V (serwer MCP): SDK MCP ma osobne „shimy” dla Workerów (warunek eksportu `workerd`: walidacja schematów
+    // bez `new Function`, którego Workery nie pozwalają). Turbopack pakuje serwer z warunkami Node.js, więc wskazujemy
+    // shim dla workerd wprost. Działa też w `next dev` (Node.js): różni się tylko walidatorem i brakiem stdio.
+    // (serverExternalPackages + warunek workerd w OpenNext odpadło: na Windows build tworzy dowiązania symboliczne.)
+    turbopack: {
+      resolveAlias: {
+        "@modelcontextprotocol/server/_shims": "./node_modules/@modelcontextprotocol/server/dist/shimsWorkerd.mjs",
+      },
+    },
     async headers() {
       return [{ source: "/:path*", headers: naglowki }];
     },

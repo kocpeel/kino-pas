@@ -356,3 +356,36 @@ po `missed` to 200 bez zmian, więc ponowienie DELETE jest bezpieczne.
 **Wydarzenie `waitlist-test` w migracji.** Kontrakt wymaga go w `GET /api/events`, a na produkcji seed nie działa, więc
 wstawia je migracja 0007 (`INSERT OR IGNORE`). Kupione na nim bilety zostają jak każde inne: kolejny test na
 produkcji potrzebuje wolnych miejsc (decyzja o czyszczeniu należy do zespołu, nie do aplikacji).
+
+## 16. Etap V: partnerzy (API, powiadomienia, MCP) oraz pomiar i indeksy
+
+- **Jedna logika rezerwacji dla API i MCP.** `partnerzy/uslugi.ts` woła tej samej `zarezerwuj` co sklep, a partner, kanał
+  i Idempotency-Key trafiają do historii (`reservations`) w tej samej transakcji co fotel. Szczegóły i tabela kanałów:
+  [kontrakt-wewnetrzny.md](kontrakt-wewnetrzny.md#etap-v-partnerzy-api-powiadomienia-mcp).
+- **Kształt błędów partnera** `{ error: { code, message } }` jest z kontraktu etapu V. Publiczne API zostaje przy `{ error, message }`,
+  bo korzysta z niego UI i testy etapów I–IV („wszystko, co działało, ma działać dalej”). Kody i statusy są wspólne
+  (`domain/bledy.ts`), inne jest tylko opakowanie (`odpowiedzBleduPartnera`).
+- **Klucz partnera** to 256 bitów losowości; w bazie tylko SHA-256 (bez soli i bez wolnego skrótu: przy takiej entropii
+  zgadywanie jest nierealne, a szybki skrót nie spowalnia każdego żądania). Klucz zakłada `npm run partner:klucz`, zapisując go
+  w `.env.partnerzy` poza gitem; skaner sekretów zna jego wzór.
+- **Sekret adresu powiadomień jest w bazie jawnie**, bo podpisujemy nim zdarzenia (HMAC potrzebuje klucza). Tak samo robi Stripe
+  ze swoimi sekretami webhooków; ochroną jest dostęp do bazy.
+- **Sprzedaż przez partnera nie nalicza punktów i nie wysyła maila z biletem**: pieniądze nie przechodzą przez nas, a z klientem
+  rozmawia partner (dostaje kod w odpowiedzi i w `ticket.purchased`). Rezerwacja z MCP jest opłacana przez użytkownika zwykłą
+  drogą, więc ma punkty i mail jak w sklepie.
+- **Lista rezerwacji partnera** (`GET /api/partner/v1/reservations`) jest poza zadaniem: realizuje „partner widzi tylko swoje
+  rezerwacje” także wtedy, gdy partner zgubi `reservationId`, i jest przykładem z S02E02 (równość + sortowanie + limit, indeks ESR).
+- **`http://` w adresie powiadomień tylko na localhost i tylko, gdy serwer sam działa lokalnie** (testy, `npm run dev`). Na
+  produkcji wyłącznie `https://`, bo zdarzenie niesie kod biletu.
+- **MCP na `mcp-handler` 2 (SDK MCP v2)**, bez sesji: każde żądanie to nowy serwer z narzędziami tego partnera, więc nic nie ginie
+  między izolatami Workera. Turbopack pakowałby „shimy” SDK dla Node.js (walidacja schematów przez `new Function`, zakazane
+  w Workerach), więc `next.config.ts` kieruje je na wersję dla workerd (`turbopack.resolveAlias`). `serverExternalPackages`
+  odpadło: build na Windows tworzy przy nim dowiązania symboliczne, a na to Windows wymaga uprawnień administratora.
+- **Pomiar przed optymalizacją** ([wydajnosc.md](wydajnosc.md)): `Server-Timing` na każdej odpowiedzi partnera, percentyle
+  zamiast średniej, budżet p95 ustalony z góry. Pierwszy pomiar na staging pokazał, że wąskim gardłem jest limiter klucza (≈ 35 ms
+  z ≈ 45 ms serwera), a nie sprawdzanie klucza (≈ 10 ms). Pamięć kluczy (−10 ms) zostaje; zapis licznika bez czekania na
+  potwierdzenie nic nie dał i został cofnięty. Limit musi być ścisły i wspólny dla całego świata, więc podróż do Durable Objectu
+  zostaje; jesteśmy w budżecie, więc na tym koniec.
+- **Indeksy tylko pod wykonywane zapytania**: test podsłuchuje każde zdanie SQL i sprawdza plan; pełne skany zostały tylko
+  w zapytaniach raz na dobę i na małych zbiorach, z powodem przy każdym. Eksperyment na 200 000 rezerwacjach potwierdził indeks
+  złożony (≈ 170× szybciej niż bez indeksu, +4% kosztu zapisu).

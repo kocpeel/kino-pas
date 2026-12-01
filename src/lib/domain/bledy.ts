@@ -17,6 +17,9 @@ export type RodzajBledu =
   | "NIE_WYPRZEDANE"
   | "LISTA_ZAKONCZONA"
   | "KLUCZ_UZYTY"
+  | "NIEAUTORYZOWANY"
+  | "SPRZEDAZ_PARTNERA"
+  | "LIMIT_WEBHOOKOW"
   | "LIMIT_ZAPYTAN"
   | "LIMIT_REZERWACJI"
   | "PRZECIAZENIE"
@@ -94,6 +97,21 @@ export const OPISY_BLEDOW: Record<RodzajBledu, OpisBledu> = {
     status: 422,
     kod: "idempotency_key_reused",
     komunikat: "Ten klucz idempotencji został już użyty z innymi danymi.",
+  },
+  NIEAUTORYZOWANY: {
+    status: 401,
+    kod: "unauthorized",
+    komunikat: "Brak albo niepoprawny klucz API. Wyślij nagłówek Authorization: Bearer <klucz>.",
+  },
+  SPRZEDAZ_PARTNERA: {
+    status: 409,
+    kod: "partner_sale",
+    komunikat: "Tę rezerwację sprzedaje partner: nie płaci się za nią w naszym sklepie.",
+  },
+  LIMIT_WEBHOOKOW: {
+    status: 409,
+    kod: "too_many_webhooks",
+    komunikat: "Masz już najwięcej aktywnych adresów powiadomień. Usuń któryś (DELETE /api/partner/v1/webhooks/:id).",
   },
   LIMIT_ZAPYTAN: {
     status: 429,

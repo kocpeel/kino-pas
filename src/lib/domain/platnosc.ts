@@ -35,6 +35,7 @@ import {
   zWylacznoscia,
   type UslugaPunktow,
 } from "./konto-punktowe";
+import { zdarzenieDlaPartnera } from "./zdarzenia-partnera";
 import { doZaplatyKarta, punktyZaZakup, walidujPunkty } from "./punkty";
 import { generujKodBiletu } from "./rezerwacja";
 import type { SesjaPlatnosci, StanRezerwacji, StatusRezerwacji } from "./typy";
@@ -359,6 +360,9 @@ export async function utworzPlatnosc(
   const status = statusRezerwacji(w, k.teraz);
   if (status === "paid") throw new BladDomenowy("JUZ_OPLACONA");
   if (status === "expired") throw new BladDomenowy("WYGASLA");
+  // Etap V: rezerwację z API partnera sprzedaje partner (POST …/confirm, rozliczenie raz w miesiącu). Gdyby dało się
+  // za nią zapłacić także u nas, to samo miejsce sprzedalibyśmy dwa razy.
+  if (w.channel === "api") throw new BladDomenowy("SPRZEDAZ_PARTNERA");
   // Punkty ustala pierwszy udany checkout. Bez `points` działa jak w etapie II: ta sama sesja.
   const zadane = punktyZadane === undefined ? undefined : walidujPunkty(punktyZadane, w.amount);
   const ustalone = w.pointsUsed > 0 || w.stripeSessionUrl !== null;
@@ -442,6 +446,7 @@ export async function rozliczPlatnosc(
   }
   for (let proba = 1; ; proba++) {
     try {
+      const code = generujKod();
       const wynik = await zaksieguj(db, {
         reservationId: r.id,
         eventId: r.eventId,
@@ -449,7 +454,9 @@ export async function rozliczPlatnosc(
         paymentIntentId: p.paymentIntentId,
         paidAt: p.paidAt,
         teraz: p.teraz,
-        code: generujKod(),
+        code,
+        // Etap V: rezerwacja partnera (asystent AI) opłacona przez użytkownika → ticket.purchased dla partnera.
+        zdarzeniePartnera: r.partnerId && r.channel ? await zdarzenieDlaPartnera("ticket.purchased", r, p.teraz, code) : undefined,
         moznaWydacBilet: kwotaZgodna && p.paidAt < r.expiresAt,
         punktyZaZakup: punktyZaZakup(kwotaKarta),
         ...(p.idZdarzenia ? { idZdarzenia: p.idZdarzenia } : {}),

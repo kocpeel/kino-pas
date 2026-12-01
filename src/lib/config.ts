@@ -33,6 +33,10 @@ export interface Konfiguracja {
   limitOdczytowListyNaIp: number;
   /** Tyle czekamy na odpowiedź limitera; potem przepuszczamy żądanie (fail-open, poprawność trzyma baza). */
   timeoutLimiteraMs: number;
+  /** Etap V: ile żądań na minutę może wysłać jeden klucz partnera (API i MCP razem). 0 wyłącza. */
+  limitZapytanPartnera: number;
+  /** Etap V: jak długo izolat pamięta sprawdzony klucz partnera (0 = każde żądanie pyta bazę; do pomiaru „przed”). */
+  pamiecKluczyMs: number;
 }
 
 export class BladKonfiguracji extends Error {
@@ -60,6 +64,9 @@ export const DOMYSLNY_TTL_S = 15 * 60;
 /** Domyślnie 1 s na odpowiedź limitera: zawieszony obiekt nie może zawiesić rezerwacji. */
 export const TIMEOUT_LIMITERA_MS = 1000;
 
+/** Kontrakt etapu V: każdy klucz partnera ma limit 60 żądań na minutę. */
+export const LIMIT_ZAPYTAN_PARTNERA = 60;
+
 export function wczytajKonfiguracje(env: Zmienne): Konfiguracja {
   return {
     // Górna granica: sesja Stripe'a żyje najwyżej 24 h, a liczymy ją od expiresAt + 31 min.
@@ -81,5 +88,7 @@ export function wczytajKonfiguracje(env: Zmienne): Konfiguracja {
     limitZapisowNaListeNaIp: liczbaCalkowita(env, "WAITLIST_JOINS_PER_IP_PER_MINUTE", 20, 0, 100_000),
     limitOdczytowListyNaIp: liczbaCalkowita(env, "WAITLIST_READS_PER_IP_PER_MINUTE", 120, 0, 100_000),
     timeoutLimiteraMs: liczbaCalkowita(env, "RATE_LIMITER_TIMEOUT_MS", TIMEOUT_LIMITERA_MS, 50, 30_000),
+    limitZapytanPartnera: liczbaCalkowita(env, "PARTNER_REQUESTS_PER_MINUTE", LIMIT_ZAPYTAN_PARTNERA, 0, 1_000_000),
+    pamiecKluczyMs: liczbaCalkowita(env, "PARTNER_KEY_CACHE_SECONDS", 60, 0, 3600) * 1000,
   };
 }

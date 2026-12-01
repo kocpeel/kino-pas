@@ -8,6 +8,8 @@
   "name": "kasa-kino-sprzatanie",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
+  // Etap V: Cron wysyła też zdarzenia na adresy partnerów, więc fetch tylko do publicznego internetu (jak aplikacja).
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "observability": { "enabled": true },
   // Tylko Cron, bez handlera fetch: nie wystawiamy adresu *.workers.dev.
   "workers_dev": false,

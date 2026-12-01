@@ -12,6 +12,7 @@ import { anonimizujPoSeansach, zwolnijWygasleRezerwacje } from "../../../src/lib
 import { wyczyscOutbox } from "../../../src/lib/db/zapytania-outbox";
 import { wyczyscHistorieRezerwacji, wyczyscInbox } from "../../../src/lib/db/zapytania-platnosci";
 import { przetworzOutbox, type PodsumowanieOutboxu } from "../../../src/lib/domain/outbox";
+import { wyslijZdarzeniaPartnerow } from "../../../src/lib/partnerzy/dostarczanie";
 import { bramkaResendZeSrodowiska, type SrodowiskoResend } from "../../../src/lib/maile/resend";
 import { bramkaZeSrodowiska, type SrodowiskoStripe } from "../../../src/lib/platnosci/stripe";
 import { uslugaPunktowZeSrodowiska, type SrodowiskoPunktow } from "../../../src/lib/punkty/usluga";
@@ -69,8 +70,18 @@ export async function wyslijOutbox(env: SrodowiskoSprzatania): Promise<Podsumowa
     punkty: uslugaPunktowZeSrodowiska(env),
     maile: bramkaResendZeSrodowiska(env),
   };
-  if (!uslugi.platnosci && !uslugi.punkty && !uslugi.maile) return null;
-  const wynik = await przetworzOutbox(env.DB, uslugi, { zegar: zegarSystemowy });
+  // Etap V: zdarzenia dla partnerów nie potrzebują kluczy usług (podpis to sekret adresu z bazy), więc ich tor
+  // chodzi zawsze, równolegle z głównym (grodzie: wolny partner nie zatrzyma zwrotów ani maili).
+  const partnerzy = wyslijZdarzeniaPartnerow(env.DB, { zegar: zegarSystemowy }).then((p) => {
+    if (p.dostarczone > 0 || p.ponowione > 0 || p.doDlq > 0) {
+      console.log(`Zdarzenia partnerów: dostarczone ${p.dostarczone}, ponowione ${p.ponowione}, DLQ ${p.doDlq}.`);
+    }
+  });
+  if (!uslugi.platnosci && !uslugi.punkty && !uslugi.maile) {
+    await partnerzy;
+    return null;
+  }
+  const [wynik] = await Promise.all([przetworzOutbox(env.DB, uslugi, { zegar: zegarSystemowy }), partnerzy]);
   if (wynik.wyslane > 0 || wynik.ponowione > 0 || wynik.doDlq > 0) {
     console.log(`Outbox: wysłane ${wynik.wyslane}, ponowione ${wynik.ponowione}, DLQ ${wynik.doDlq}.`);
   }
